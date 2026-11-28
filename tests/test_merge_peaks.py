@@ -78,6 +78,15 @@ class MergePeaksTests(unittest.TestCase):
         self.assertNotIn("0401", result.peaks)
         self.assertEqual(result.flagged["0400"]["conditions"], [COND_AXIS_COLLAPSED])
 
+    def test_unsplit_danylo_reading_of_stacked_image_is_skipped(self):
+        # Danylo reads stacked image 0815 as one mixed spectrum; Kenzo split it.
+        kenzo = {"0815a": [(120.0, 1.0)], "0815b": [(130.0, 1.0)]}
+        danylo = {"0815": [(125.0, 100.0)]}
+        result = merge(kenzo, danylo)
+        self.assertEqual(sorted(result.peaks), ["0815a", "0815b"])
+        self.assertEqual(result.danylo_skipped_stacked, ["0815"])
+        self.assertEqual(result.danylo_only_ids, [])
+
     def test_danylo_only_id_uses_danylo(self):
         result = merge({"0500": [(120.0, 1.0)]}, {"0501": [(130.0, 50.0), (140.0, 100.0)]})
         self.assertEqual(result.danylo_only_ids, ["0501"])

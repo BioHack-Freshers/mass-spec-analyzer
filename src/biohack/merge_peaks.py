@@ -11,7 +11,8 @@ b. Flag Kenzo as an axis failure if
 c. Flagged and Danylo has data -> Danylo's peaks (source=danylo).
    Flagged and no Danylo data -> no peaks, listed as unresolved.
    Kenzo with zero peaks and no Danylo data -> unresolved.
-d. Danylo-only IDs -> danylo.
+d. Danylo-only IDs -> danylo, except images Kenzo split into panels (0815 when
+   0815a/b/c exist): Danylo's unsplit reading of those is skipped.
 e. Intensities are normalised per spectrum so the base peak is 100.
 
 Usage::
@@ -58,6 +59,7 @@ class MergeResult:
     unresolved: list[str] = field(default_factory=list)
     kenzo_ids: list[str] = field(default_factory=list)
     danylo_only_ids: list[str] = field(default_factory=list)
+    danylo_skipped_stacked: list[str] = field(default_factory=list)
 
 
 def read_mgf(path: Path) -> dict[str, list[Peak]]:
@@ -136,9 +138,15 @@ def merge(kenzo: dict[str, list[Peak]], danylo: dict[str, list[Peak]],
           settings: Settings | None = None) -> MergeResult:
     settings = settings or Settings()
     result = MergeResult(kenzo_ids=list(kenzo))
-    result.danylo_only_ids = sorted(set(danylo) - set(kenzo))
+    # Danylo reads stacked images as one unsplit spectrum under the bare image ID.
+    # Where Kenzo split that image into panels (0815a, 0815b, ...), Danylo's reading
+    # mixes the panels together, so it must not be added as an extra spectrum.
+    split_images = {sid[:-1] for sid in kenzo if sid[-1:].isalpha() and sid[:-1].isdigit()}
+    danylo_only = set(danylo) - set(kenzo)
+    result.danylo_skipped_stacked = sorted(danylo_only & split_images)
+    result.danylo_only_ids = sorted(danylo_only - split_images)
 
-    for sid in sorted(set(kenzo) | set(danylo)):
+    for sid in sorted(set(kenzo) | set(result.danylo_only_ids)):
         k_peaks = kenzo.get(sid)
         d_peaks = danylo.get(sid)
 
@@ -194,6 +202,7 @@ def write_outputs(result: MergeResult, output: Path, settings: Settings) -> dict
         },
         "spectra_total_kenzo": len(result.kenzo_ids),
         "spectra_danylo_only": len(result.danylo_only_ids),
+        "danylo_skipped_stacked": result.danylo_skipped_stacked,
         "spectra_by_source": dict(sorted(spectra_by_source.items())),
         "peaks_by_source": dict(sorted(peaks_by_source.items())),
         "flagged": result.flagged,
@@ -231,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"kenzo spectra:      {summary['spectra_total_kenzo']}")
     print(f"danylo-only spectra: {summary['spectra_danylo_only']}")
+    print(f"danylo stacked readings skipped: {len(summary['danylo_skipped_stacked'])}")
     print(f"spectra by source:  {summary['spectra_by_source']}")
     print(f"peaks by source:    {summary['peaks_by_source']}")
     print(f"flagged:            {len(summary['flagged'])}")
