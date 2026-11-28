@@ -183,3 +183,7 @@ PYTHONPATH=src python -m biohack.pipeline data/spectra_images --all
 ```
 
 Each run creates a timestamped CSV in ignored `cache/mz_results/` with `image,mz` columns, omitting failed images and candidates outside the labelled range. Binary previews, geometry, and calibration diagnostics stay in the private cache. Geometry and binarisation must precede m/z calibration because pixel locations and axis orientation are needed to read the scale. This experimental workflow handles only some single-panel stick spectra; axis detection, OCR and peak identification require review. It is not validated for profile, stacked, nonlinear or arbitrary spectrum images.
+
+### Recovery and Stage 3 limitations
+
+The Stage 3 recovery modules are experimental and can confuse axes, gridlines and spectral peaks. Existing-result audits expect prior local, ignored batch CSV and diagnostic cache files; they are not included in the repository. The spreadsheet exporter requires a separately available Codex artifact-tool Node runtime, configurable using `ARTIFACT_NODE` and `ARTIFACT_NODE_MODULES`; this runtime is not installed by `uv sync`. Tesseract OCR must also be installed locally. Review all preliminary measurements before using them.
