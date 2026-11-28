@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from heapq import heappop, heappush
 import math
@@ -26,8 +26,25 @@ def validate_tolerance(tolerance: float) -> None:
         raise ValueError("m/z tolerance must be nonnegative and finite")
 
 
+def mass_tolerance(reference_mz: float, tolerance: float, ppm: float | None = None) -> float:
+    """Calculate the allowed error at a reference mass.
+
+    A supplied ppm limit replaces the absolute limit. The mass window always
+    uses reference m/z, avoiding a choice of tolerance based on the result.
+    """
+    validate_tolerance(tolerance)
+    if ppm is None:
+        return tolerance
+    validate_tolerance(ppm)
+    width = reference_mz * (ppm * 1e-6)
+    if not math.isfinite(width):
+        raise ValueError("ppm window must be finite")
+    return width
+
+
 def candidate_indices(
-    reference: Sequence[Peak], experiment: Sequence[Peak], tolerance: float
+    reference: Sequence[Peak], experiment: Sequence[Peak], tolerance: float,
+    *, ppm: float | None = None,
 ) -> list[list[int]]:
     """Find positive-intensity experimental neighbors for each reference peak.
 
@@ -36,6 +53,8 @@ def candidate_indices(
     when its floating-point bounds are rounded toward the reference mass.
     """
     validate_tolerance(tolerance)
+    if ppm is not None:
+        validate_tolerance(ppm)
     validate_peaks(reference)
     validate_peaks(experiment)
     ordered = sorted((mass, index) for index, (mass, intensity) in
@@ -44,26 +63,27 @@ def candidate_indices(
     candidates: list[list[int]] = []
     # Expand the tolerance before adding/subtracting it. Expanding only the
     # computed bounds can be too narrow when mass minus tolerance cancels.
-    search_tolerance = math.nextafter(tolerance, math.inf)
     for mass, intensity in reference:
         if intensity == 0:
             candidates.append([])
             continue
+        width = mass_tolerance(mass, tolerance, ppm)
+        search_tolerance = math.nextafter(width, math.inf)
         lower = math.nextafter(mass - search_tolerance, -math.inf)
         upper = math.nextafter(mass + search_tolerance, math.inf)
         left = bisect_left(masses, lower)
         right = bisect_right(masses, upper)
         candidates.append(sorted(index for hit, index in ordered[left:right]
-                                 if abs(hit - mass) <= tolerance))
+                                 if abs(hit - mass) <= width))
     return candidates
 
 
-def _intensities_as_integers(peaks: Sequence[Peak]) -> list[int]:
+def _intensities_as_integers(intensities: Sequence[float], indices: Sequence[int]) -> dict[int, int]:
     """Scale binary floats to a shared power of two for exact comparisons."""
-    ratios = [float(intensity).as_integer_ratio() for _, intensity in peaks]
+    ratios = [float(intensities[i]).as_integer_ratio() for i in indices]
     largest = max((denominator.bit_length() for _, denominator in ratios), default=1)
-    return [numerator << (largest - denominator.bit_length())
-            for numerator, denominator in ratios]
+    return {index: numerator << (largest - denominator.bit_length())
+            for index, (numerator, denominator) in zip(indices, ratios)}
 
 
 @dataclass(slots=True)
@@ -84,8 +104,9 @@ def _add_edge(graph: list[list[_Edge]], start: int, end: int, cost: int) -> _Edg
 def _solve_component(
     left: list[int],
     neighbors: Sequence[Sequence[int]],
-    reference_weights: list[int],
-    experimental_weights: list[int],
+    reference_weights: dict[int, int],
+    experimental_weights: dict[int, int],
+    mass_quality: Callable[[int, int], int] | None,
 ) -> list[Pair]:
     """Solve maximum-weight sparse assignment via shortest augmenting paths.
 
@@ -95,12 +116,17 @@ def _solve_component(
     """
     right = sorted({right_index for index in left for right_index in neighbors[index]})
     if len(left) == 1:
-        right_index = max(right, key=experimental_weights.__getitem__)
+        right_index = max(right, key=lambda j: (experimental_weights[j], mass_quality(left[0], j) if mass_quality else 0))
         return [(left[0], right_index)]
     if len(right) == 1:
-        left_index = max(left, key=reference_weights.__getitem__)
+        left_index = max(left, key=lambda i: (reference_weights[i], mass_quality(i, right[0]) if mass_quality else 0))
         return [(left_index, right[0])]
 
+    # Make support and mass accuracy subordinate to the exact integer
+    # intensity-product objective, even across a whole component.
+    links = min(len(left), len(right))
+    support_weight = links * 1_000_000_000 + 1 if mass_quality else 0
+    intensity_weight = links * (support_weight + 1_000_000_000) + 1 if mass_quality else 1
     right_nodes = {original: 1 + len(left) + index for index, original in enumerate(right)}
     source, sink = 0, 1 + len(left) + len(right)
     graph: list[list[_Edge]] = [[] for _ in range(sink + 1)]
@@ -110,7 +136,10 @@ def _solve_component(
         _add_edge(graph, source, node, 0)
         for other in neighbors[original]:
             end = right_nodes[other]
-            cost = -reference_weights[original] * experimental_weights[other]
+            value = reference_weights[original] * experimental_weights[other] * intensity_weight
+            if mass_quality:
+                value += support_weight + mass_quality(original, other)
+            cost = -value
             potentials[end] = min(potentials[end], cost)
             assignments.append((original, other, _add_edge(graph, node, end, cost)))
     for node in right_nodes.values():
@@ -156,13 +185,20 @@ def _solve_component(
 
 
 def align_peaks(reference: Sequence[Peak], experiment: Sequence[Peak],
-                tolerance: float = 0.1) -> list[Pair]:
+                tolerance: float = 0.1, *, ppm: float | None = None,
+                neighbor_indices: Sequence[Sequence[int]] | None = None,
+                reference_intensities: Sequence[float] | None = None,
+                experimental_intensities: Sequence[float] | None = None,
+                tie_break_mass: bool = False) -> list[Pair]:
     """Maximise summed intensity products over eligible one-to-one pairs.
 
     Each connected component is solved independently, using only mass-eligible
     edges. Returned zero-based indices refer to the original input order.
+    With mass tie-breaking, equally weighted solutions prefer more matches
+    and then higher summed normalized mass accuracy.
     """
-    neighbors = candidate_indices(reference, experiment, tolerance)
+    neighbors = (candidate_indices(reference, experiment, tolerance, ppm=ppm)
+                 if neighbor_indices is None else neighbor_indices)
     by_experimental: dict[int, list[int]] = defaultdict(list)
     for left, choices in enumerate(neighbors):
         for right in choices:
@@ -170,8 +206,18 @@ def align_peaks(reference: Sequence[Peak], experiment: Sequence[Peak],
     if not by_experimental:
         return []
 
-    reference_weights = _intensities_as_integers(reference)
-    experimental_weights = _intensities_as_integers(experiment)
+    if reference_intensities is None:
+        reference_intensities = tuple(intensity for _, intensity in reference)
+    if experimental_intensities is None:
+        experimental_intensities = tuple(intensity for _, intensity in experiment)
+    reference_weights = _intensities_as_integers(reference_intensities,
+                                                    [i for i, choices in enumerate(neighbors) if choices])
+    experimental_weights = _intensities_as_integers(experimental_intensities, list(by_experimental))
+    def mass_quality(i: int, j: int) -> int:
+        mass = reference[i][0]
+        width = mass_tolerance(mass, tolerance, ppm)
+        return round((1 - abs(experiment[j][0] - mass) / width) * 1_000_000_000) if width else 1_000_000_000
+
     seen_left: set[int] = set()
     seen_right: set[int] = set()
     output: list[Pair] = []
@@ -191,5 +237,6 @@ def align_peaks(reference: Sequence[Peak], experiment: Sequence[Peak],
                             seen_left.add(left)
                             component.append(left)
         output.extend(_solve_component(sorted(component), neighbors,
-                                       reference_weights, experimental_weights))
+                                       reference_weights, experimental_weights,
+                                       mass_quality if tie_break_mass else None))
     return sorted(output)

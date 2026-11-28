@@ -1,6 +1,7 @@
 """Synthetic checks for typed identifiers and evidence retention in reports."""
 
 import csv
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -79,6 +80,45 @@ class ProgressiveReportingTests(unittest.TestCase):
             book.close()
             with out['best_molecular_matches.csv'].open(newline='') as stream:
                 self.assertEqual(list(csv.reader(stream))[1][1], "'=1+1")
+
+    def test_retains_unresolved_rank_one_and_reports_aligned_errors(self):
+        result = synthetic_results()[0]
+        result.update(category='Unresolved', reason='Only one peak matched',
+                      scoring={'alpha': .5, 'tolerance_ppm': 40})
+        best = result['best']
+        best['stage_evidence'] = {'5': {'experimental_coverage': .3}}
+        best['final'].update(score=16.6, unadjusted_score=83.0, evidence_adjusted_score=16.6,
+                             evidence_factor=.2, matched_peaks=1, pairs=[(0, 0)], alpha=.5,
+                             model='combined_evidence', tolerance_ppm=40, sparse_experimental=True,
+                             mean_signed_mass_error=-.002, mean_signed_mass_error_ppm=-25,
+                             mass_errors=[{'reference_index': 0, 'experimental_index': 0,
+                                           'reference_mz': 80.0, 'experimental_mz': 79.998,
+                                           'signed_error_mz': -.002, 'absolute_error_mz': .002,
+                                           'signed_error_ppm': -25, 'tolerance_mz': .0032}])
+        result['experimental_peaks'][0] = (79.998, 8.0)
+        with TemporaryDirectory() as temporary:
+            paths = export_reports([result], Path(temporary), html_report=True)
+            with paths['best_molecular_matches.csv'].open(newline='') as stream:
+                self.assertEqual(list(csv.reader(stream))[1], ['0001a', '', ''])
+            with paths['top_ranked_predictions.csv'].open(newline='') as stream:
+                prediction, = csv.DictReader(stream)
+            self.assertEqual(prediction['Spectrum ID'], '0001a')
+            self.assertEqual(prediction['Candidate SMILES'], 'CCC')
+            self.assertEqual(prediction['Confidence category'], 'Unresolved')
+            self.assertEqual(prediction['Decision reason'], 'Only one peak matched')
+            self.assertEqual(float(prediction['Unadjusted score (%)']), 83.0)
+            self.assertEqual(float(prediction['Evidence-adjusted score (%)']), 16.6)
+            with paths['candidate_rankings.csv'].open(newline='') as stream:
+                candidate, _ = csv.DictReader(stream)
+            self.assertEqual(json.loads(candidate['Stage score components']), best['stage_evidence'])
+            self.assertEqual(float(candidate['Mean signed mass error (ppm)']), -25)
+            with paths['peak_match_errors.csv'].open(newline='') as stream:
+                match, = csv.DictReader(stream)
+            self.assertEqual(float(match['Signed error (m/z)']), -.002)
+            self.assertEqual(float(match['Absolute error (m/z)']), .002)
+            self.assertEqual(float(match['Mass tolerance (m/z)']), .0032)
+            pages = ''.join(p.read_text() for p in paths['diagnostics'].parent.glob('*.html'))
+            self.assertIn('Evidence-adjusted score (%)', pages)
 
 
 if __name__ == '__main__':

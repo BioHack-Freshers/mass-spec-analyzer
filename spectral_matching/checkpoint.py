@@ -33,7 +33,7 @@ class Checkpoint:
                 encoded = self._encode(identity)
                 old = self.db.execute("SELECT value FROM settings WHERE key='identity'").fetchone()
                 if old is not None and json.loads(old[0]) != json.loads(encoded):
-                    raise ValueError('checkpoint does not match the inputs, selection or mathematical settings')
+                    raise ValueError('checkpoint does not match the inputs, selection or mathematical settings; use a new output directory')
                 self.db.execute("INSERT OR IGNORE INTO settings VALUES ('identity', ?)", (encoded,))
         except BaseException:
             self.close()

@@ -10,21 +10,30 @@ import time
 from typing import Callable, Iterable
 
 from .input_loader import ExperimentalSpectrum, SimplifiedReference
-from .reference_index import ReferenceIndex
-from .similarity import screen_score, full_score
+from .reference_index import ReferenceIndex, strongest_peaks
+from .peak_alignment import mass_tolerance
+from .similarity import COMBINED_WEIGHTS, MODELS, model_alpha, prepare_spectrum, score_model
 
 
 @dataclass(frozen=True)
 class Settings:
     tolerance: float = 0.1
+    ppm: float | None = None
+    alpha: float = .5
+    model: str = 'combined_penalty'
+    combined_weights: tuple[float, float, float, float, float] = COMBINED_WEIGHTS
+    penalty_peaks: int = 5
+    sparse_peaks: int = 3
+    sparse_minimum_peaks: int = 2
+    sparse_minimum_score: float = 60.
     screen_weights: tuple[float, float, float] = (.60, .20, .20)
     final_weights: tuple[float, float, float] = (.50, .30, .20)
-    progression: tuple[tuple[int, int], ...] = ((3, 10), (5, 5), (10, 3), (15, 2))
+    progression: tuple[tuple[int, int], ...] = ((3, 200), (5, 100), (10, 50), (15, 20))
     close_margin: float = 1.0
     extra_candidates: int = 5
     reference_alternatives: int = 3
     conservative: bool = False
-    metadata_policy: str = 'flag'
+    metadata_policy: str = 'reject'
     precursor_tolerance: float = .1
     collision_energy_tolerance: float = 10.
     minimum_peaks: int = 3
@@ -36,16 +45,20 @@ class Settings:
 
     def __post_init__(self) -> None:
         for name in ('tolerance', 'close_margin', 'precursor_tolerance', 'collision_energy_tolerance',
-                     'minimum_score', 'strong_score', 'strong_coverage', 'minimum_gap'):
+                     'minimum_score', 'strong_score', 'strong_coverage', 'minimum_gap', 'sparse_minimum_score'):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f'{name} must be finite and nonnegative')
-        if self.strong_coverage > 1 or not self.minimum_score <= self.strong_score <= 100:
+        if self.strong_coverage > 1 or not self.minimum_score <= self.strong_score <= 100 or self.sparse_minimum_score > 100:
             raise ValueError('check acceptance score and coverage limits')
-        for weights in (self.screen_weights, self.final_weights):
-            if len(weights) != 3 or any(not math.isfinite(w) or w < 0 for w in weights) or not math.isclose(
+        if self.ppm is not None and (not math.isfinite(self.ppm) or self.ppm < 0):
+            raise ValueError('ppm must be finite and nonnegative')
+        if self.model not in MODELS or self.alpha not in (0, .25, .5, .75, 1):
+            raise ValueError('unknown score model or intensity power')
+        for weights, size in ((self.screen_weights, 3), (self.final_weights, 3), (self.combined_weights, 5)):
+            if len(weights) != size or any(not math.isfinite(w) or w < 0 for w in weights) or not math.isclose(
                     math.fsum(weights), 1, rel_tol=0, abs_tol=1e-10):
-                raise ValueError('each set of weights must have three nonnegative numbers summing to 1')
+                raise ValueError(f'expected {size} nonnegative weights summing to 1')
         sizes = [size for size, _ in self.progression]
         if not sizes or sizes[0] != 3 or sizes != sorted(set(sizes)):
             raise ValueError('progression must start at three peaks and increase strictly')
@@ -53,6 +66,8 @@ class Settings:
             raise ValueError('invalid shortlist limits')
         if self.reference_alternatives < 1 or self.minimum_peaks < 1:
             raise ValueError('reference and peak limits must be positive')
+        if self.penalty_peaks < 0 or not 2 <= self.sparse_minimum_peaks <= self.sparse_peaks:
+            raise ValueError('invalid evidence penalty or sparse peak limits')
         if self.metadata_policy not in ('flag', 'reject'):
             raise ValueError('metadata policy must be flag or reject')
 
@@ -68,17 +83,39 @@ class ExperimentalIndex:
         self.entries = entries
 
     def candidates(self, peaks: Iterable[tuple[float, float]], tolerance: float) -> dict[str, tuple]:
-        found: dict[str, set[int]] = {}
-        for mz, intensity in peaks:
+        found = self.neighbors(tuple(peaks), tolerance)
+        return {sid: tuple(self.spectra[sid].peaks[i] for i in sorted({i for column in columns for i in column}))
+                for sid, columns in found.items()}
+
+    def neighbors(self, peaks: tuple, tolerance: float, ppm: float | None = None,
+                  *, allowed: set[str] | None = None) -> dict[str, list[list[int]]]:
+        """Return eligible experimental peak indices by reference peak and spectrum."""
+        found: dict[str, list[list[int]]] = {}
+        for peak_index, (mz, intensity) in enumerate(peaks):
             if intensity <= 0:
                 continue
-            radius = math.nextafter(tolerance, math.inf)
+            width = mass_tolerance(mz, tolerance, ppm)
+            radius = math.nextafter(width, math.inf)
             left = bisect.bisect_left(self.masses, math.nextafter(mz - radius, -math.inf))
             right = bisect.bisect_right(self.masses, math.nextafter(mz + radius, math.inf))
             for mass, sid, ordinal in self.entries[left:right]:
-                if abs(mass - mz) <= tolerance:
-                    found.setdefault(sid, set()).add(ordinal)
-        return {sid: tuple(self.spectra[sid].peaks[i] for i in sorted(indices)) for sid, indices in found.items()}
+                if abs(mass - mz) <= width and (allowed is None or sid in allowed):
+                    if sid not in found:
+                        found[sid] = [[] for _ in peaks]
+                    found[sid][peak_index].append(ordinal)
+        return found
+
+
+def _score(settings: Settings, reference, experimental, *, screening: bool,
+           neighbor_indices=None, prepared_reference=None, prepared_experiment=None,
+           include_mass_errors: bool = True) -> dict:
+    return score_model(reference, experimental, settings.tolerance, ppm=settings.ppm,
+                       alpha=settings.alpha, model=settings.model, weights=settings.combined_weights,
+                       penalty_peaks=settings.penalty_peaks, sparse_peaks=settings.sparse_peaks,
+                       screening=screening, screen_weights=settings.screen_weights,
+                       legacy_weights=settings.final_weights, neighbor_indices=neighbor_indices,
+                       prepared_reference=prepared_reference, prepared_experiment=prepared_experiment,
+                       include_mass_errors=include_mass_errors)
 
 
 def structure_key_factory(canonicalize: bool | None) -> tuple[Callable[[str], str], str]:
@@ -115,10 +152,49 @@ def _cutoff(ranked: list, keep: int, extra: int, margin: float, score: Callable)
     return limit
 
 
+class _ScreenBeam:
+    """Maintain a score-ordered, bounded shortlist without sorting it per hit."""
+
+    def __init__(self, shortlist: dict[str, list[dict]], settings: Settings):
+        self.rows = shortlist
+        self.rank = sorted((*_row_order(rows[0]), key) for key, rows in shortlist.items())
+        self.settings = settings
+
+    def consider(self, key: str, reference: dict, score: float) -> bool:
+        position = (-score, reference['row_index'], key)
+        existing = self.rows.get(key)
+        keep = self.settings.progression[0][1]
+        if existing:
+            if (len(existing) >= self.settings.reference_alternatives
+                    and position[:2] >= _row_order(existing[-1])):
+                return False
+            old_position = (*_row_order(existing[0]), key)
+            existing.append({**reference, 'screen_score': score})
+            existing.sort(key=_row_order)
+            del existing[self.settings.reference_alternatives:]
+            if position >= old_position:
+                return True
+            self.rank.pop(bisect.bisect_left(self.rank, old_position))
+        else:
+            if len(self.rank) >= keep:
+                if position[0] > self.rank[keep - 1][0] + self.settings.close_margin:
+                    return False
+                if len(self.rank) >= keep + self.settings.extra_candidates and position >= self.rank[-1]:
+                    return False
+            self.rows[key] = [{**reference, 'screen_score': score}]
+        bisect.insort(self.rank, position)
+        limit = _cutoff(self.rank, keep, self.settings.extra_candidates, self.settings.close_margin, lambda row: -row[0])
+        for removed in self.rank[limit:]:
+            del self.rows[removed[2]]
+        del self.rank[limit:]
+        return True
+
+
 def screen_references(references: Iterable[SimplifiedReference], exp_index: ExperimentalIndex,
                       settings: Settings, checkpoint, key_for: Callable[[str], str],
                       *, progress: Callable[[str], None] = print,
-                      interval: int = 500) -> dict[str, dict]:
+                      interval: int = 500,
+                      eligible: Callable[[str, SimplifiedReference, str], bool] | None = None) -> dict[str, dict]:
     """Stream references while bounding retained structures and reference variants."""
     cursor, finished, shortlists = checkpoint.screen_state()
     if finished:
@@ -127,73 +203,73 @@ def screen_references(references: Iterable[SimplifiedReference], exp_index: Expe
     touched = set()
     start = time.perf_counter()
     initial_cursor = cursor
-    keep = settings.progression[0][1]
+    alpha = model_alpha(settings.model, settings.alpha)
+    prepared = {sid: prepare_spectrum(spectrum.peaks, alpha) for sid, spectrum in exp_index.spectra.items()}
+    beams = {sid: _ScreenBeam(shortlists.setdefault(sid, {}), settings) for sid in exp_index.spectra}
 
     def save(*, complete: bool = False) -> None:
         checkpoint.save_screen(cursor, {key: shortlists[key] for key in touched}, finished=complete)
         touched.clear()
 
-    def structure_order(entry: tuple[str, list[dict]]) -> tuple:
-        key, rows = entry
-        return (*_row_order(rows[0]), key)
-
     for row in references:
         if row.row_index < cursor:
             continue
-        found = exp_index.candidates(row.peaks, settings.tolerance)
+        found = exp_index.neighbors(row.peaks, settings.tolerance, settings.ppm)
         if found:
             key = key_for(row.smiles)
             reference = asdict(row)
             reference['peaks'] = [list(peak) for peak in row.peaks]
-            for sid, nearby in found.items():
-                score = screen_score(row.peaks, nearby, settings.tolerance, settings.screen_weights)
+            prepared_reference = prepare_spectrum(row.peaks, alpha)
+            for sid, neighbors in found.items():
+                if eligible is not None and not eligible(sid, row, key):
+                    continue
+                score = _score(settings, row.peaks, exp_index.spectra[sid].peaks, screening=True,
+                               neighbor_indices=neighbors, prepared_reference=prepared_reference,
+                               prepared_experiment=prepared[sid], include_mass_errors=False)
                 if not score['matched_peaks']:
                     continue
-                shortlist = shortlists.setdefault(sid, {})
-                supports = shortlist.setdefault(key, [])
-                ordering = (-score['score'], row.row_index)
-                if len(supports) >= settings.reference_alternatives and ordering >= _row_order(supports[-1]):
-                    continue
-                supports.append({**reference, 'screen_score': score['score']})
-                supports.sort(key=_row_order)
-                del supports[settings.reference_alternatives:]
-                if len(shortlist) > keep:
-                    ordered = sorted(shortlist.items(), key=structure_order)
-                    limit = _cutoff(ordered, keep, settings.extra_candidates, settings.close_margin,
-                                    lambda item: item[1][0]['screen_score'])
-                    for losing_key, _ in ordered[limit:]:
-                        del shortlist[losing_key]
-                touched.add(sid)
+                if beams[sid].consider(key, reference, score['score']):
+                    touched.add(sid)
         cursor = row.row_index + 1
         if cursor % interval == 0:
             save()
             elapsed = max(time.perf_counter() - start, 1e-9)
             progress(f'Screened {cursor:,} reference rows ({(cursor - initial_cursor) / elapsed:.0f} rows/s)')
     save(complete=True)
-    return shortlists
+    return {sid: shortlist for sid, shortlist in shortlists.items() if shortlist}
 
 
 def complete_reference_alternatives(references: Iterable[SimplifiedReference],
                                     exp_index: ExperimentalIndex, shortlists: dict, settings: Settings,
                                     checkpoint, key_for: Callable[[str], str], *,
-                                    progress: Callable[[str], None] = print, interval: int = 1000) -> None:
+                                    progress: Callable[[str], None] = print, interval: int = 1000,
+                                    eligible: Callable[[str, SimplifiedReference, str], bool] | None = None) -> None:
     """Restore supporting rows whose structures left and later re-entered the beam."""
     cursor = checkpoint.alternatives_cursor()
     if cursor is None or settings.reference_alternatives == 1 or not shortlists:
         return
-    retained_keys = {key for shortlist in shortlists.values() for key in shortlist}
+    spectra_by_key: dict[str, set[str]] = {}
+    for sid, shortlist in shortlists.items():
+        for key in shortlist:
+            spectra_by_key.setdefault(key, set()).add(sid)
+    alpha = model_alpha(settings.model, settings.alpha)
+    prepared = {sid: prepare_spectrum(exp_index.spectra[sid].peaks, alpha) for sid in shortlists}
     changed = set()
     for row in references:
         if row.row_index < cursor:
             continue
         key = key_for(row.smiles)
-        if key in retained_keys:
-            found = exp_index.candidates(row.peaks, settings.tolerance)
-            for sid, nearby in found.items():
-                alternatives = shortlists.get(sid, {}).get(key)
-                if not alternatives or any(a['row_index'] == row.row_index for a in alternatives):
+        if key in spectra_by_key:
+            found = exp_index.neighbors(row.peaks, settings.tolerance, settings.ppm, allowed=spectra_by_key[key])
+            prepared_reference = prepare_spectrum(row.peaks, alpha) if found else None
+            for sid, neighbors in found.items():
+                alternatives = shortlists[sid][key]
+                if (any(a['row_index'] == row.row_index for a in alternatives)
+                        or (eligible is not None and not eligible(sid, row, key))):
                     continue
-                score = screen_score(row.peaks, nearby, settings.tolerance, settings.screen_weights)
+                score = _score(settings, row.peaks, exp_index.spectra[sid].peaks, screening=True,
+                               neighbor_indices=neighbors, prepared_reference=prepared_reference,
+                               prepared_experiment=prepared[sid], include_mass_errors=False)
                 if not score['matched_peaks']:
                     continue
                 ordering = (-score['score'], row.row_index)
@@ -253,12 +329,15 @@ def compare_metadata(experimental: dict, record, settings: Settings) -> dict:
                 status = 'agrees' if first == second else 'incompatible'
         comparisons[field] = {'status': status, 'experimental': a, 'reference': b}
     return {'fields': comparisons,
-            'conflicts': [name for name, value in comparisons.items() if value['status'] == 'incompatible']}
+            'conflicts': [name for name, value in comparisons.items()
+                          if name != 'collision_energy' and value['status'] == 'incompatible'],
+            'warnings': ['collision_energy'] if comparisons['collision_energy']['status'] == 'incompatible' else []}
 
 
 def _history(stage: int | str, ordered: list, limit: int, default_limit: int) -> dict:
     return {'stage': stage,
             'retained': [c['smiles'] for c, _ in ordered[:limit]],
+            'retained_structure_keys': [c['structure_key'] for c, _ in ordered[:limit]],
             'eliminated': [c['smiles'] for c, _ in ordered[limit:]],
             'extras': [c['smiles'] for c, _ in ordered[default_limit:limit]],
             'scores': [{'smiles': c['smiles'], 'score': score,
@@ -271,6 +350,8 @@ def refine_spectrum(experiment: ExperimentalSpectrum, shortlist: dict[str, list[
     """Refine compatible full records without mixing alternative spectra."""
     candidates = []
     active = []
+    alpha = model_alpha(settings.model, settings.alpha)
+    prepared_experiment = prepare_spectrum(experiment.peaks, alpha)
     for key, rows in sorted(shortlist.items(), key=lambda item: (*_row_order(item[1][0]), item[0])):
         candidate = {'structure_key': key, 'smiles': rows[0]['smiles'], 'reference_id': None,
                      'stage_scores': {'3': rows[0]['screen_score']}, 'stage_evidence': {},
@@ -278,6 +359,7 @@ def refine_spectrum(experiment: ExperimentalSpectrum, shortlist: dict[str, list[
                      'final': None, 'rank': None}
         candidates.append(candidate)
         seen_offsets = set()
+        previous_active_count = len(active)
         for row in rows:
             fingerprint = SimplifiedReference(**{k: v for k, v in row.items() if k != 'screen_score'})
             records = index.associate(fingerprint)
@@ -298,7 +380,7 @@ def refine_spectrum(experiment: ExperimentalSpectrum, shortlist: dict[str, list[
                 candidate['alternatives'].append(alternative)
                 if not rejected:
                     active.append((candidate, record, alternative))
-        if not any(item[0] is candidate for item in active):
+        if len(active) == previous_active_count:
             candidate['eliminated_stage'] = 'reference association/metadata'
         if len(candidate['alternatives']) == 1:
             candidate['reference_id'] = candidate['alternatives'][0]['reference_id']
@@ -308,8 +390,9 @@ def refine_spectrum(experiment: ExperimentalSpectrum, shortlist: dict[str, list[
     for size, keep in settings.progression[1:]:
         best = {}
         for candidate, record, alternative in active:
-            reference = sorted(index.get_peaks(record), key=lambda peak: (-peak[1], -peak[0]))[:size]
-            score = screen_score(reference, experiment.peaks, settings.tolerance, settings.screen_weights)
+            reference = strongest_peaks(index.get_peaks(record), size)
+            score = _score(settings, reference, experiment.peaks, screening=True,
+                           prepared_experiment=prepared_experiment, include_mass_errors=False)
             alternative['stage_scores'][str(size)] = score['score']
             key = candidate['structure_key']
             if key not in best or score['score'] > best[key][1]:
@@ -332,10 +415,12 @@ def refine_spectrum(experiment: ExperimentalSpectrum, shortlist: dict[str, list[
         peaks = index.get_peaks(record)
         if not peaks:
             continue
-        score = full_score(peaks, experiment.peaks, settings.tolerance, settings.final_weights)
-        alternative['final'] = score
+        score = _score(settings, peaks, experiment.peaks, screening=False,
+                       prepared_experiment=prepared_experiment)
+        alternative['final'] = {key: value for key, value in score.items() if key not in ('pairs', 'mass_errors')}
         key = candidate['structure_key']
-        rank = (-score['score'], len(alternative['metadata']['conflicts']), record.byte_offset)
+        rank = (-score['score'], len(alternative['metadata']['conflicts']), -score['matched_peaks'],
+                record.byte_offset)
         if key not in best_final or rank < best_final[key]:
             best_final[key] = rank
             candidate.update(final=score, reference_id=record.reference_id, reference_offset=record.byte_offset,
@@ -352,17 +437,27 @@ def refine_spectrum(experiment: ExperimentalSpectrum, shortlist: dict[str, list[
     gap = best['final']['score'] - second['final']['score'] if second else None
     category = 'Unresolved'
     reason = 'No shortlist candidate could be scored on a full reference spectrum.'
+    positive_peaks = sum(i > 0 for _, i in experiment.peaks)
+    sparse = positive_peaks <= settings.sparse_peaks
     if best:
         evidence = best['final']
-        if evidence['matched_peaks'] < settings.minimum_peaks or evidence['score'] < settings.minimum_score:
+        if best['metadata']['conflicts']:
+            reason = 'The leading candidate has incompatible metadata under the configured comparison rules.'
+        elif sparse and (evidence['matched_peaks'] < settings.sparse_minimum_peaks
+                         or evidence['matched_peaks'] != positive_peaks
+                         or evidence['unadjusted_score'] < settings.sparse_minimum_score):
+            reason = 'Sparse spectrum lacks sufficient matched fragments or raw similarity for a preliminary candidate.'
+        elif not sparse and (evidence['matched_peaks'] < settings.minimum_peaks
+                             or evidence['score'] < settings.minimum_score):
             reason = 'The best candidate did not meet the configured minimum score or peak count.'
         elif gap is not None and gap < settings.minimum_gap:
             category, reason = 'Ambiguous', 'The top two distinct structures are within the configured score margin.'
-        elif best['metadata']['conflicts']:
-            reason = 'The leading candidate has incompatible metadata under the configured comparison rules.'
+        elif sparse:
+            category, reason = 'Preliminary candidate', 'Sparse spectrum passed the sparse-specific thresholds.'
         elif (evidence['score'] >= settings.strong_score and evidence['reference_coverage'] >= settings.strong_coverage
+              and evidence['experimental_coverage'] >= settings.strong_coverage
               and gap is not None and not best['association_issues']
-              and sum(i > 0 for _, i in experiment.peaks) >= max(5, settings.minimum_peaks)):
+              and positive_peaks >= max(5, settings.minimum_peaks)):
             category, reason = 'Strong candidate', 'The candidate meets the configured score, coverage and margin criteria.'
         else:
             category, reason = 'Preliminary candidate', 'The full-spectrum score meets the configured minimum criteria.'
@@ -371,4 +466,11 @@ def refine_spectrum(experiment: ExperimentalSpectrum, shortlist: dict[str, list[
             'best': best, 'second': second, 'experimental_peaks': experiment.peaks,
             'experimental_metadata': experiment.metadata,
             'extraction_quality': experiment.metadata.get('extraction_quality'),
-            'limited_experimental_information': sum(i > 0 for _, i in experiment.peaks) < max(5, settings.minimum_peaks)}
+            'limited_experimental_information': sparse,
+            'scoring': {'model': settings.model, 'alpha': alpha,
+                        'absolute_tolerance': settings.tolerance if settings.ppm is None else None,
+                        'ppm': settings.ppm, 'combined_weights': settings.combined_weights,
+                        'screen_weights': settings.screen_weights, 'legacy_weights': settings.final_weights,
+                        'penalty_peaks': settings.penalty_peaks, 'sparse_peaks': settings.sparse_peaks,
+                        'sparse_minimum_peaks': settings.sparse_minimum_peaks,
+                        'sparse_minimum_score': settings.sparse_minimum_score}}

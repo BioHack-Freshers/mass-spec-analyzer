@@ -24,10 +24,11 @@ from spectral_matching.progressive_search import (
 )
 from spectral_matching.reference_index import ReferenceChangedError, ReferenceIndex, source_fingerprint
 from spectral_matching.reporting import export_reports
+from spectral_matching.similarity import MODELS
 
 REPOSITORY = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = Path('cache/progressive_matching')
-RUN_VERSION = 1
+RUN_VERSION = 2
 _worker_index = None
 
 
@@ -86,7 +87,7 @@ def _worker_refine(task: tuple) -> dict:
 
 def _settings_from_dict(raw: dict) -> Settings:
     settings = dict(raw)
-    for key in ('screen_weights', 'final_weights'):
+    for key in ('screen_weights', 'final_weights', 'combined_weights'):
         settings[key] = tuple(settings[key])
     settings['progression'] = tuple(tuple(item) for item in settings['progression'])
     return Settings(**settings)
@@ -95,7 +96,8 @@ def _settings_from_dict(raw: dict) -> Settings:
 def run(experimental: Path, simplified: Path, mgf: Path, output: Path, *,
         spectrum_id: str | None = None, all_spectra: bool = False,
         settings: Settings = Settings(), html_report: bool = False, resume: bool = False,
-        workers: int = 1, index_path: Path | None = None, fresh_index: bool = False) -> dict[str, Path]:
+        workers: int = 1, index_path: Path | None = None, fresh_index: bool = False,
+        benchmark_reference_sha256: str | None = None) -> dict[str, Path]:
     """Run a selected spectrum or a batch. Resume requires the same inputs and scoring."""
     if workers < 1:
         raise ValueError('workers must be positive')
@@ -105,6 +107,10 @@ def run(experimental: Path, simplified: Path, mgf: Path, output: Path, *,
         raise ValueError('choose a reusable index path or --fresh-index')
     paths = [Path(path).expanduser().resolve(strict=True) for path in (experimental, simplified, mgf)]
     output = _private(Path(output))
+    if resume and (output / 'run_config.json').is_file():
+        saved = json.loads((output / 'run_config.json').read_text(encoding='utf-8'))
+        if saved.get('version', 1) != RUN_VERSION:
+            raise ValueError('this checkpoint uses older scoring; choose a new output directory. The MGF index can be reused with --index.')
     if output.exists() and not resume and any(output.iterdir()):
         raise FileExistsError('output directory is nonempty; choose a new directory or use --resume')
     spectra = load_experimental(paths[0])
@@ -116,7 +122,7 @@ def run(experimental: Path, simplified: Path, mgf: Path, output: Path, *,
         ids = [spectrum_id]
     selected = {sid: spectra[sid] for sid in ids}
     key_for, key_description = structure_key_factory(settings.canonicalize)
-    config = {'experimental': str(paths[0]), 'simplified': str(paths[1]), 'mgf': str(paths[2]),
+    config = {'version': RUN_VERSION, 'experimental': str(paths[0]), 'simplified': str(paths[1]), 'mgf': str(paths[2]),
               'settings': asdict(settings), 'spectrum_id': spectrum_id, 'all_spectra': all_spectra,
               'index_path': str(Path(index_path).expanduser().resolve()) if index_path else None,
               'fresh_index': fresh_index, 'html_report': html_report, 'workers': workers}
@@ -126,6 +132,8 @@ def run(experimental: Path, simplified: Path, mgf: Path, output: Path, *,
     if reusable_index in {output / n for n in ('checkpoint.sqlite3', 'run-lock.sqlite3', 'run_config.json')}:
         raise ValueError('the reference index path is reserved by the run')
     dependencies = [source_fingerprint(path) for path in paths]
+    if benchmark_reference_sha256 is not None and dependencies[2] != benchmark_reference_sha256:
+        raise ValueError('the supplied benchmark summary used a different reference MGF')
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
     started = time.perf_counter()
     print(f'Selected {len(ids):,} spectrum IDs using {key_description}', flush=True)
@@ -148,9 +156,9 @@ def run(experimental: Path, simplified: Path, mgf: Path, output: Path, *,
         progress('Reused reference index' if index.reused else 'Reference index ready')
         experimental_index = ExperimentalIndex(selected)
         shortlists = screen_references(iter_simplified(paths[1]), experimental_index,
-                                       settings, checkpoint, key_for, progress=progress)
+                                       settings, checkpoint, key_for, progress=progress, interval=2000)
         complete_reference_alternatives(iter_simplified(paths[1]), experimental_index, shortlists,
-                                        settings, checkpoint, key_for, progress=progress)
+                                        settings, checkpoint, key_for, progress=progress, interval=2000)
         done = checkpoint.done_ids()
         todo = [(selected[sid], shortlists.get(sid, {}), settings) for sid in ids if sid not in done]
         if workers > 1 and len(todo) > 1:
@@ -187,21 +195,30 @@ def _arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('experimental', 'simplified', 'reference', 'output', 'index'):
         parser.add_argument('--' + name, type=Path)
+    parser.add_argument('--benchmark-summary', type=Path,
+                        help='use the measured tuning winner from a local benchmark_summary.json')
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--spectrum-id')
     target.add_argument('--all', action='store_true', default=None)
-    for option in ('resume', 'html', 'fresh-index', 'conservative', 'synthetic'):
+    for option in ('resume', 'html', 'fresh-index', 'synthetic'):
         parser.add_argument('--' + option, action='store_true', default=None)
+    parser.add_argument('--conservative', action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument('--canonicalize', action=argparse.BooleanOptionalAction, default=None,
                         help='canonicalize SMILES using RDKit (default: automatic if available)')
     parser.add_argument('--workers', type=int)
-    parser.add_argument('--progression', type=_progression, help='peak:keep sequence, e.g. 3:20,5:8,10:4,15:2')
+    parser.add_argument('--progression', type=_progression,
+                        help='peak:keep sequence (default 3:200,5:100,10:50,15:20)')
     for name in ('screen-weights', 'final-weights'):
         parser.add_argument('--' + name, type=float, nargs=3, metavar=('A', 'B', 'C'))
+    parser.add_argument('--combined-weights', type=float, nargs=5, metavar=('I', 'CE', 'CR', 'M', 'W'))
+    parser.add_argument('--alpha', type=float, choices=(0, .25, .5, .75, 1))
+    parser.add_argument('--model', choices=MODELS)
+    parser.add_argument('--ppm', '--tolerance-ppm', type=float, help='replace the absolute fragment tolerance with ppm')
     for name in ('tolerance', 'close-margin', 'precursor-tolerance', 'collision-energy-tolerance',
-                 'minimum-score', 'strong-score', 'strong-coverage', 'minimum-gap'):
+                 'minimum-score', 'strong-score', 'strong-coverage', 'minimum-gap', 'sparse-minimum-score'):
         parser.add_argument('--' + name, type=float)
-    for name in ('extra-candidates', 'reference-alternatives', 'minimum-peaks'):
+    for name in ('extra-candidates', 'reference-alternatives', 'minimum-peaks',
+                 'penalty-peaks', 'sparse-peaks', 'sparse-minimum-peaks'):
         parser.add_argument('--' + name, type=int)
     parser.add_argument('--metadata-policy', choices=('flag', 'reject'))
     return parser
@@ -212,20 +229,35 @@ def _run_arguments(args: argparse.Namespace) -> None:
     previous = {}
     if args.resume:
         previous = json.loads((_private(output) / 'run_config.json').read_text(encoding='utf-8'))
+        if previous.get('version', 1) != RUN_VERSION:
+            raise ValueError('this checkpoint uses older scoring; choose a new output directory. The MGF index can be reused with --index.')
     paths = [getattr(args, argument) or previous.get(setting) for argument, setting in
              [('experimental', 'experimental'), ('simplified', 'simplified'), ('reference', 'mgf')]]
     if any(path is None for path in paths):
         raise ValueError('provide --experimental, --simplified and --reference')
     overrides = {field.name: getattr(args, field.name) for field in fields(Settings)
                  if getattr(args, field.name) is not None}
-    settings = _settings_from_dict({**asdict(Settings()), **previous.get('settings', {}), **overrides})
+    benchmark_settings = {}
+    benchmark_digest = None
+    if args.benchmark_summary:
+        try:
+            summary = json.loads(args.benchmark_summary.expanduser().read_text(encoding='utf-8'))
+            benchmark_settings = summary['selected_configuration']['settings']
+            benchmark_digest = summary['source_sha256']
+            if not isinstance(benchmark_settings, dict) or not isinstance(benchmark_digest, str):
+                raise ValueError('expected selected settings and a reference fingerprint')
+        except (KeyError, TypeError) as error:
+            raise ValueError('expected a benchmark_summary.json with a selected configuration') from error
+    settings = _settings_from_dict({**asdict(Settings()), **previous.get('settings', {}),
+                                    **benchmark_settings, **overrides})
     index = args.index or previous.get('index_path')
     run(*(Path(path) for path in paths), output,
         spectrum_id=args.spectrum_id if args.spectrum_id is not None or args.all else previous.get('spectrum_id'),
         all_spectra=bool(args.all or (args.spectrum_id is None and previous.get('all_spectra'))),
         settings=settings, html_report=bool(args.html or previous.get('html_report')),
         resume=bool(args.resume), workers=args.workers if args.workers is not None else previous.get('workers', 1),
-        index_path=Path(index) if index else None, fresh_index=bool(args.fresh_index or previous.get('fresh_index')))
+        index_path=Path(index) if index else None, fresh_index=bool(args.fresh_index or previous.get('fresh_index')),
+        benchmark_reference_sha256=benchmark_digest)
 
 
 def _pasted_path(value: str) -> Path:
