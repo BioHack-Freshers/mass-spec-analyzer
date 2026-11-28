@@ -156,3 +156,92 @@ actually makes, and keep the structure that accounts for most of the measured in
 pockets with AutoDock Vina at low exhaustiveness, then the shortlist is re-docked properly.
 Ranking blends affinity with ligand efficiency, because raw affinity simply rewards the biggest
 molecule in the box.
+
+
+## Danylo's image-reader pipeline (experimental)
+
+These commands live in the `biohack.danylo` subpackage (`src/biohack/danylo/`).
+
+### Step 1: image binarisation
+
+Install the project dependencies with `uv sync`, then run locally:
+
+```bash
+uv run python -m biohack.danylo.binarize data/spectra_images --threshold 20
+uv run python -m unittest discover -s tests
+```
+
+Each image is read at its original size and converted to RGB. Pixels with Euclidean RGB distance from white greater than the threshold are foreground (1); pixels at or below it are background (0). Use `--threshold 0` for exact white. PNG and JPEG inputs are supported. The command reports elapsed time, the process's peak resident memory so far, and foreground percentage for each image. Compressed, bit-packed masks and their dimensions and threshold are saved under the ignored `cache/binary_masks/` directory; use `biohack.danylo.binarize.load_mask` to restore a mask. Derived caches contain challenge data and must remain private. Transparent inputs are converted to RGB by Pillow without alpha compositing.
+
+To inspect one image as a PNG preview as well as a packed matrix:
+
+```bash
+PYTHONPATH=src python -m biohack.danylo.inspect_image data/spectra_images/1031.jpg --threshold 20
+```
+
+For this example the files are `cache/binarized_images/1031.jpg/threshold_20/binary_mask.npz` and `cache/binarized_images/1031.jpg/threshold_20/binary_preview.png`. The command prints both paths. Inputs with identical filenames from different folders require distinct names to avoid overwriting each other. The preview is full resolution; black is foreground and white is background. Repeating the command for the same path and threshold replaces its previous outputs. Keep all outputs private.
+
+To process every PNG or JPEG directly inside a folder (without processing subfolders), pass the folder instead of an image:
+
+```bash
+PYTHONPATH=src python -m biohack.danylo.inspect_image data/spectra_images --threshold 20
+```
+
+Images are processed one at a time. Each has its own folder in `cache/binarized_images/`; the command reports failures and continues with the remaining images.
+
+### Step 2: estimate geometric correction
+
+```bash
+PYTHONPATH=src python -m biohack.danylo.geometry cache/synthetic_verification/synthetic_original.png
+PYTHONPATH=src python -m unittest discover -s tests
+```
+
+The estimator finds dominant approximately horizontal and vertical lines, estimates a rotation or affine map, and saves forward and inverse 3×3 matrices under the ignored `cache/geometry/` directory. It does not change the source or resample the image. Apply `biohack.danylo.geometry.transform_points(points, matrix)` to coordinates in `(x, y)` order; the inverse maps corrected coordinates back to the original. Corrected coordinates can be negative because the transform is relative to the original origin. The method assumes long, straight axes near horizontal and vertical, and its line votes are not proof that the selected lines are axes. It does not correct perspective or nonlinear distortion; inspect results before relying on them. The synthetic tests evaluate peak-coordinate and height geometry, not spectral intensity calibration.
+
+The `biohack.danylo.inspect_image` command also writes `geometry.json` beside each mask and preview. It records an estimated source-to-corrected matrix and its inverse, or a reason why no estimate was possible. The binary matrix and preview always preserve original pixel coordinates; use the matrix on coordinates when needed. Geometry detection can be slow for large batches and may select non-axis lines: review estimates.
+
+List images in a folder, select one by name, or process them all:
+
+```bash
+PYTHONPATH=src python -m biohack.danylo.inspect_image data/spectra_images --list
+PYTHONPATH=src python -m biohack.danylo.inspect_image data/spectra_images --name 1031.jpg
+PYTHONPATH=src python -m biohack.danylo.inspect_image data/spectra_images
+```
+
+The name can also omit its extension if it identifies exactly one image. The folder scan is not recursive.
+
+### Candidate peaks in pixel coordinates
+
+For an axis-aligned stick spectrum with a known plotting rectangle, use:
+
+```bash
+PYTHONPATH=src python -m biohack.danylo.peaks path/to/binary_mask.npz --plot LEFT TOP RIGHT BASELINE
+```
+
+Replace the four names with integer pixel coordinates from the original image. The plot bounds and baseline are inclusive; `x` increases to the right and `y` increases downwards. Results are saved to a private `cache/peak_candidates/` CSV. This is a simple candidate detector: axis ticks, text and grid lines can produce false positives, touching peaks can merge, and rotated or disconnected peaks can be missed. Inspect candidates and geometry; the output is in pixels, not calibrated m/z or intensity.
+
+### Experimental m/z calibration
+
+`biohack.danylo.calibrate_mz` uses local Tesseract OCR to read numeric labels from an automatically estimated axis-label crop and fits a linear scale in corrected coordinates. It requires the `tesseract` command installed separately; it does not access the internet. Example:
+
+```bash
+PYTHONPATH=src python -m biohack.danylo.calibrate_mz IMAGE PEAKS_CSV --geometry GEOMETRY_JSON
+```
+
+Replace placeholders with paths. The label region is estimated from the peak baseline; optionally override it with `--labels-box LEFT TOP RIGHT BOTTOM` in original pixel coordinates. At least three consistent labels are required. Outputs and OCR diagnostics go to ignored `cache/mz_calibration/`; m/z values outside the labelled span are blank. This experimental method matches label centres rather than detected tick marks, which can bias calibration. Review the OCR labels, scale, pixel coordinates and extracted peaks before relying on the values. The peak CSV must contain `corrected_x` in the same coordinate system as the geometry matrix; the calibration cannot verify its provenance.
+
+### Image to candidate m/z spreadsheet
+
+With Tesseract installed and the `biohack` environment active, process one image or a folder:
+
+```bash
+PYTHONPATH=src python -m biohack.danylo.pipeline data/spectra_images --list
+PYTHONPATH=src python -m biohack.danylo.pipeline data/spectra_images --name 1031.jpg
+PYTHONPATH=src python -m biohack.danylo.pipeline data/spectra_images --all
+```
+
+Each run creates a timestamped CSV in ignored `cache/mz_results/` with `image,mz` columns, omitting failed images and candidates outside the labelled range. Binary previews, geometry, and calibration diagnostics stay in the private cache. Geometry and binarisation must precede m/z calibration because pixel locations and axis orientation are needed to read the scale. This experimental workflow handles only some single-panel stick spectra; axis detection, OCR and peak identification require review. It is not validated for profile, stacked, nonlinear or arbitrary spectrum images.
+
+### Recovery and Stage 3 limitations
+
+The Stage 3 recovery modules are experimental and can confuse axes, gridlines and spectral peaks. Existing-result audits expect prior local, ignored batch CSV and diagnostic cache files; they are not included in the repository. The spreadsheet exporter requires a separately available Codex artifact-tool Node runtime, configurable using `ARTIFACT_NODE` and `ARTIFACT_NODE_MODULES`; this runtime is not installed by `uv sync`. Tesseract OCR must also be installed locally. Review all preliminary measurements before using them.
