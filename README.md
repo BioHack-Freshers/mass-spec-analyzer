@@ -187,3 +187,9 @@ Each run creates a timestamped CSV in ignored `cache/mz_results/` with `image,mz
 ### Recovery and Stage 3 limitations
 
 The Stage 3 recovery modules are experimental and can confuse axes, gridlines and spectral peaks. Existing-result audits expect prior local, ignored batch CSV and diagnostic cache files; they are not included in the repository. The spreadsheet exporter requires a separately available Codex artifact-tool Node runtime, configurable using `ARTIFACT_NODE` and `ARTIFACT_NODE_MODULES`; this runtime is not installed by `uv sync`. Tesseract OCR must also be installed locally. Review all preliminary measurements before using them.
+
+### Stage 4–5 experimental recovery
+
+`python -m biohack.stage4_batch --jobs 3` attempts the remaining images from locally cached prior-stage manifests and writes private checkpoints. `python -m biohack.stage5_batch --jobs 3` revisits missing-Y-axis cases, recording linear-scale and zero-baseline assumptions. `python -m biohack.stage5_screen` performs an additional local OCR screen; `python -m biohack.resource_recovery` attempts resource-limited cases with full-resolution strips. These commands require the earlier local checkpoints and Tesseract, which are not distributed in Git. Measurements are preliminary and may contain undetected axes, gridlines or non-linear intensity scales.
+
+`python -m biohack.prepare_matching INPUT.csv --output cache/matching_preparation` prepares a local MGF and QC record; it does not search a library or identify molecules. Keep all generated datasets under ignored private directories.
