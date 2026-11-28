@@ -102,4 +102,57 @@ The remaining 25% is judged by hand from the repository and the video, in four e
 
 ## How to reproduce our submission
 
-<!-- Teams: replace this line with your commands. -->
+```bash
+uv sync
+uv run python -m biohack all          # extract -> identify -> bind
+```
+
+Or one stage at a time, which is also how to run it on a handful of spectra:
+
+```bash
+uv run python -m biohack extract  data/spectra_images -o submission_files/spectra.mgf
+uv run python -m biohack identify                     # -> submission_files/structures.csv
+uv run python -m biohack bind                         # -> submission_files/targets.csv, poses/
+uv run python -m biohack debug    data/spectra_images/0101.png   # see what the reader saw
+```
+
+`extract` takes a folder or a single image, so to check the pipeline on a few spectra:
+
+```bash
+uv run python -m biohack extract data/spectra_images -o /tmp/few.mgf --limit 5
+uv run python -m biohack identify --spectra /tmp/few.mgf --out /tmp/few.csv
+```
+
+Everything runs offline. The only inputs are the files under `data/`.
+
+## How it works
+
+**Reading the pictures** (`raster`, `layout`, `glyphs`, `axes`, `peaks`, `metadata`). The figures
+are vector renderings in half a dozen house styles, so the reader works from the plot furniture
+outwards: find the horizontal rules, decide which are baselines with stems standing on them, pull
+the tick marks out from under (or inside) the axis, and read their labels.
+
+The OCR is ours. Each character is rendered from the fonts matplotlib ships, at the size that
+matches the glyph on the page, and scored by normalised cross-correlation with a one-pixel
+alignment search. No model weights, no OCR binary, nothing to download. Where a digit is
+genuinely ambiguous at twelve pixels — 0 against O, 5 against S — the number patterns carry a
+fuzzy digit class and translate only what they capture, so `MS2` keeps its S while `27S048S`
+becomes 275.0485.
+
+Two things keep the numbers honest. Tick values are an arithmetic progression, so the axis fit
+keeps only the largest mutually consistent set of labels and throws away the misreads. And the
+m/z printed above a peak is exact to four decimals, so once those labels are matched to their
+stems we refit the axis on them, which sharpens every unlabelled peak in the same panel.
+
+**Identifying the molecules** (`library`, `match`, `fragment`, `identify`). The reference library
+is flattened into one array of peaks sorted by m/z, so a query is two `searchsorted` calls per
+peak and one scatter-add; a spectrum is matched against all 156,514 references in about twenty
+milliseconds. The shortlist is then rescored with a greedy one-to-one cosine. Anything the
+library cannot explain goes to the candidate structures, where we predict a spectrum instead:
+break the molecule along its acyclic single bonds, allow the hydrogen transfers fragmentation
+actually makes, and keep the structure that accounts for most of the measured intensity.
+
+**Finding the binders** (`dock`, `cli_bind`). Every identified molecule is docked into all five
+pockets with AutoDock Vina at low exhaustiveness, then the shortlist is re-docked properly.
+Ranking blends affinity with ligand efficiency, because raw affinity simply rewards the biggest
+molecule in the box.
