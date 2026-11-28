@@ -193,3 +193,23 @@ The Stage 3 recovery modules are experimental and can confuse axes, gridlines an
 `python -m biohack.stage4_batch --jobs 3` attempts the remaining images from locally cached prior-stage manifests and writes private checkpoints. `python -m biohack.stage5_batch --jobs 3` revisits missing-Y-axis cases, recording linear-scale and zero-baseline assumptions. `python -m biohack.stage5_screen` performs an additional local OCR screen; `python -m biohack.resource_recovery` attempts resource-limited cases with full-resolution strips. These commands require the earlier local checkpoints and Tesseract, which are not distributed in Git. Measurements are preliminary and may contain undetected axes, gridlines or non-linear intensity scales.
 
 `python -m biohack.prepare_matching INPUT.csv --output cache/matching_preparation` prepares a local MGF and QC record; it does not search a library or identify molecules. Keep all generated datasets under ignored private directories.
+
+### Compress the local reference library
+
+```bash
+PYTHONPATH=src python -m biohack.compress_library
+```
+
+This streams `data/ms_database/library.mgf` and saves the three most intense positive peaks per spectrum with a SMILES string to `cache/library_top3.csv`. Intensities are normalised to the strongest retained peak. Spectra with fewer than three valid peaks or without SMILES are skipped. The output is derived challenge data and must stay private. The command replaces the output file if it already exists; pass `--output cache/another_name.csv` to retain an earlier output. The top-three summary is lossy and is not a complete library spectrum.
+
+### Compare one reference spectrum
+
+```bash
+PYTHONPATH=src python -m biohack.single_reference_match --row 0 --tolerance-da 0.1
+```
+
+This compares one row of the locally compressed library with every spectrum in the experimental combined CSV. The score is cosine similarity over one-to-one aligned peaks, with unmatched peaks retained in the norms; it is not a probability or proof of molecular identity. A three-peak reference provides limited evidence. The default absolute tolerance is 0.1 Da and may be changed with `--tolerance-da`. Results contain derived challenge data and stay under `cache/`. Existing outputs are not overwritten; supply a new `--output cache/name.csv` for a later run.
+
+### Progressive spectral matching
+
+The standalone Python matcher supports an interactive menu, CSV and XLSX inputs, a reusable MGF index and resumable runs. See [README_MATCHING.md](README_MATCHING.md) for commands, scoring details and synthetic verification.

@@ -1,0 +1,195 @@
+"""Exact one-to-one intensity-dot alignment on a sparse m/z overlap graph."""
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
+from heapq import heappop, heappush
+import math
+
+Peak = tuple[float, float]
+Pair = tuple[int, int]
+
+
+def validate_peaks(peaks: Sequence[Peak]) -> None:
+    """Require finite, positive masses and finite, nonnegative intensities."""
+    for mass, intensity in peaks:
+        if not math.isfinite(mass) or mass <= 0:
+            raise ValueError("peak masses must be positive and finite")
+        if not math.isfinite(intensity) or intensity < 0:
+            raise ValueError("peak intensities must be nonnegative and finite")
+
+
+def validate_tolerance(tolerance: float) -> None:
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("m/z tolerance must be nonnegative and finite")
+
+
+def candidate_indices(
+    reference: Sequence[Peak], experiment: Sequence[Peak], tolerance: float
+) -> list[list[int]]:
+    """Find positive-intensity experimental neighbors for each reference peak.
+
+    The last check enforces the same absolute-error boundary as direct scoring.
+    The outward search guard prevents the bisect interval from losing an edge
+    when its floating-point bounds are rounded toward the reference mass.
+    """
+    validate_tolerance(tolerance)
+    validate_peaks(reference)
+    validate_peaks(experiment)
+    ordered = sorted((mass, index) for index, (mass, intensity) in
+                     enumerate(experiment) if intensity > 0)
+    masses = [mass for mass, _ in ordered]
+    candidates: list[list[int]] = []
+    # Expand the tolerance before adding/subtracting it. Expanding only the
+    # computed bounds can be too narrow when mass minus tolerance cancels.
+    search_tolerance = math.nextafter(tolerance, math.inf)
+    for mass, intensity in reference:
+        if intensity == 0:
+            candidates.append([])
+            continue
+        lower = math.nextafter(mass - search_tolerance, -math.inf)
+        upper = math.nextafter(mass + search_tolerance, math.inf)
+        left = bisect_left(masses, lower)
+        right = bisect_right(masses, upper)
+        candidates.append(sorted(index for hit, index in ordered[left:right]
+                                 if abs(hit - mass) <= tolerance))
+    return candidates
+
+
+def _intensities_as_integers(peaks: Sequence[Peak]) -> list[int]:
+    """Scale binary floats to a shared power of two for exact comparisons."""
+    ratios = [float(intensity).as_integer_ratio() for _, intensity in peaks]
+    largest = max((denominator.bit_length() for _, denominator in ratios), default=1)
+    return [numerator << (largest - denominator.bit_length())
+            for numerator, denominator in ratios]
+
+
+@dataclass(slots=True)
+class _Edge:
+    target: int
+    reverse: int
+    capacity: int
+    cost: int
+
+
+def _add_edge(graph: list[list[_Edge]], start: int, end: int, cost: int) -> _Edge:
+    edge = _Edge(end, len(graph[end]), 1, cost)
+    graph[end].append(_Edge(start, len(graph[start]), 0, -cost))
+    graph[start].append(edge)
+    return edge
+
+
+def _solve_component(
+    left: list[int],
+    neighbors: Sequence[Sequence[int]],
+    reference_weights: list[int],
+    experimental_weights: list[int],
+) -> list[Pair]:
+    """Solve maximum-weight sparse assignment via shortest augmenting paths.
+
+    Costs are integers with a common scale. Initial vertex potentials make
+    reduced costs nonnegative, so each augmenting path uses Dijkstra's
+    algorithm. Stop when another match would lower the total objective.
+    """
+    right = sorted({right_index for index in left for right_index in neighbors[index]})
+    if len(left) == 1:
+        right_index = max(right, key=experimental_weights.__getitem__)
+        return [(left[0], right_index)]
+    if len(right) == 1:
+        left_index = max(left, key=reference_weights.__getitem__)
+        return [(left_index, right[0])]
+
+    right_nodes = {original: 1 + len(left) + index for index, original in enumerate(right)}
+    source, sink = 0, 1 + len(left) + len(right)
+    graph: list[list[_Edge]] = [[] for _ in range(sink + 1)]
+    potentials = [0] * len(graph)
+    assignments: list[tuple[int, int, _Edge]] = []
+    for node, original in enumerate(left, 1):
+        _add_edge(graph, source, node, 0)
+        for other in neighbors[original]:
+            end = right_nodes[other]
+            cost = -reference_weights[original] * experimental_weights[other]
+            potentials[end] = min(potentials[end], cost)
+            assignments.append((original, other, _add_edge(graph, node, end, cost)))
+    for node in right_nodes.values():
+        _add_edge(graph, node, sink, 0)
+    potentials[sink] = min(potentials[node] for node in right_nodes.values())
+
+    while True:
+        distances: list[int | None] = [None] * len(graph)
+        previous: list[tuple[int, int] | None] = [None] * len(graph)
+        distances[source] = 0
+        pending = [(0, source)]
+        while pending:
+            distance, node = heappop(pending)
+            if distance != distances[node]:
+                continue
+            for edge_index, edge in enumerate(graph[node]):
+                if not edge.capacity:
+                    continue
+                target = edge.target
+                reduced_cost = edge.cost + potentials[node] - potentials[target]
+                alternate = distance + reduced_cost
+                if distances[target] is None or alternate < distances[target]:
+                    distances[target] = alternate
+                    previous[target] = node, edge_index
+                    heappush(pending, (alternate, target))
+        sink_distance = distances[sink]
+        if sink_distance is None or sink_distance + potentials[sink] - potentials[source] > 0:
+            break
+        for node, distance in enumerate(distances):
+            if distance is not None:
+                potentials[node] += distance
+        node = sink
+        while node != source:
+            predecessor = previous[node]
+            assert predecessor is not None
+            prior, edge_index = predecessor
+            edge = graph[prior][edge_index]
+            edge.capacity = 0
+            graph[node][edge.reverse].capacity = 1
+            node = prior
+
+    return [(i, j) for i, j, edge in assignments if not edge.capacity]
+
+
+def align_peaks(reference: Sequence[Peak], experiment: Sequence[Peak],
+                tolerance: float = 0.1) -> list[Pair]:
+    """Maximise summed intensity products over eligible one-to-one pairs.
+
+    Each connected component is solved independently, using only mass-eligible
+    edges. Returned zero-based indices refer to the original input order.
+    """
+    neighbors = candidate_indices(reference, experiment, tolerance)
+    by_experimental: dict[int, list[int]] = defaultdict(list)
+    for left, choices in enumerate(neighbors):
+        for right in choices:
+            by_experimental[right].append(left)
+    if not by_experimental:
+        return []
+
+    reference_weights = _intensities_as_integers(reference)
+    experimental_weights = _intensities_as_integers(experiment)
+    seen_left: set[int] = set()
+    seen_right: set[int] = set()
+    output: list[Pair] = []
+    for start, choices in enumerate(neighbors):
+        if not choices or start in seen_left:
+            continue
+        seen_left.add(start)
+        component = [start]
+        # Lists can grow as we traverse; each reference and experimental index
+        # is visited once across the graph.
+        for index in component:
+            for right in neighbors[index]:
+                if right not in seen_right:
+                    seen_right.add(right)
+                    for left in by_experimental[right]:
+                        if left not in seen_left:
+                            seen_left.add(left)
+                            component.append(left)
+        output.extend(_solve_component(sorted(component), neighbors,
+                                       reference_weights, experimental_weights))
+    return sorted(output)
