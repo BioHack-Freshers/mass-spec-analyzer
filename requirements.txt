@@ -1,0 +1,22 @@
+# The whole pipeline, for a machine without `uv`.
+#   python -m pip install -r requirements.txt
+# `uv sync` reads pyproject.toml and uv.lock instead and pins exact versions;
+# this file is the plain-pip equivalent and is what a judge should use if uv
+# will not install. requirements-reader.txt is the smaller subset that runs
+# the image reader and the tests alone, without the chemistry stack.
+numpy>=2.0
+scipy>=1.11
+pillow>=10.0
+matplotlib>=3.8
+rdkit>=2024.3
+gemmi>=0.6
+meeko>=0.5
+vina>=1.2.5
+pytest>=8.0
+
+# A note on `vina`, because it is the one package that can stop a pip install:
+# AutoDock Vina publishes wheels up to CPython 3.12 and not for 3.13, so on
+# 3.13 pip tries to build it from source and needs Boost headers. Use Python
+# 3.11 or 3.12 for the whole pipeline (uv.lock pins 3.12), or install
+# requirements-reader.txt on 3.13 and skip the docking stage: extract and
+# identify do not import vina at all.

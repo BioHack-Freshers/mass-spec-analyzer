@@ -1,0 +1,33 @@
+[project]
+name = "biohack2026-submission"
+version = "0.1.0"
+description = "Imperial Biohack 2026 — spectra to binders. Your submission."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "gemmi>=0.7.5",
+    "matplotlib>=3.11.2",
+    "meeko>=0.8.0",
+    "numpy>=2.4.6",
+    "pillow>=13.0.0",
+    "rdkit>=2026.9.2",
+    "scipy>=1.17.1",
+    "vina>=1.2.7",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/biohack"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+# So `pytest tests` works from a plain `pip install -r requirements-reader.txt`
+# checkout, without the package being installed first.
+pythonpath = ["src"]

@@ -1,0 +1,9 @@
+# Just enough to run the image reader, the debug overlay and the ten tests.
+# Install with:  python -m pip install -r requirements-reader.txt
+# Use this if you cannot install `uv` on your machine. It leaves out rdkit,
+# vina, meeko and gemmi, which are only needed for identify/bind.
+numpy>=2.0
+scipy>=1.11
+pillow>=10.0
+matplotlib>=3.8
+pytest>=8.0
