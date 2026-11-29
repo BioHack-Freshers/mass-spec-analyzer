@@ -10,8 +10,15 @@ whole answer.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
-from biohack import fragment
+# Identification needs the chemistry stack. `requirements-reader.txt` leaves
+# it out on purpose, so that a judge can run the image reader — the 35% — on
+# a machine where RDKit or Vina will not install. Skip rather than fail the
+# whole collection there.
+pytest.importorskip("rdkit", reason="chemistry stack not installed (see requirements.txt)")
+
+from biohack import fragment  # noqa: E402
 from biohack.identify import Candidates, call_spectrum
 from biohack.library import Library
 from biohack.spectra import Spectrum

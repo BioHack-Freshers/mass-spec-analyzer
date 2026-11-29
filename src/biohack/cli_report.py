@@ -125,17 +125,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-example", action="store_true")
     args = ap.parse_args(argv)
 
-    summary = run_summary(args.spectra, args.report)
+    # The worked example ships with its own truth, so the headline recall can
+    # always be re-derived from a clean checkout. The run summary cannot: it
+    # needs outputs/identification.json, which `identify` writes and git
+    # ignores. Report what is available rather than refusing to run at all —
+    # a judge who has only cloned the repository should still be able to
+    # check our most-quoted number.
+    have_run = Path(args.report).exists()
+    summary = run_summary(args.spectra, args.report) if have_run else {}
     acc = {} if args.skip_example else example_accuracy()
+
     Path(args.accuracy).parent.mkdir(parents=True, exist_ok=True)
     Path(args.accuracy).write_text(
         json.dumps({"worked_example": acc, "run": summary}, indent=1)
     )
-    n = write_results_csv(args.spectra, args.report, args.results)
-    print(json.dumps(summary, indent=1))
+
+    if have_run:
+        n = write_results_csv(args.spectra, args.report, args.results)
+        print(json.dumps(summary, indent=1))
+        print(f"wrote {args.results} ({n} rows) and {args.accuracy}")
+    else:
+        print(
+            f"no run report at {args.report}, so the run summary is skipped.\n"
+            "Run `python -m biohack identify` (which needs the challenge data) "
+            "to produce it. The worked-example accuracy below needs nothing "
+            "but this repository.",
+        )
+        print(f"wrote {args.accuracy}")
+
     if acc:
         print(f"worked-example mean peak recall: {acc['mean_recall']}")
-    print(f"wrote {args.results} ({n} rows) and {args.accuracy}")
     return 0
 
 

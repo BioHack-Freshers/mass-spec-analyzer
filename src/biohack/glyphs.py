@@ -165,6 +165,25 @@ def components(
 
 
 def classify(comp: Component, alphabet: str = DIGITS) -> tuple[str, float]:
+    """Decide which character a blob of ink is.
+
+    There is no model and no OCR binary here. Every candidate character is
+    rendered from the fonts matplotlib itself ships, at the pixel height of
+    the blob we are looking at, and compared by normalised cross-correlation.
+    The best-scoring render wins. That works because these figures were drawn
+    with matplotlib, so the shapes on the page and the shapes we render come
+    from the same outlines.
+
+    Rendering only at nearby heights, and skipping any candidate whose width
+    is wildly different, is what keeps this fast enough to run on every glyph
+    of 1,545 figures.
+
+    Returns the character and its score. The score matters as much as the
+    character: callers use it to decide whether to trust a reading, and at
+    twelve pixels a 0 and an O score almost identically — which is why the
+    number patterns upstream carry a fuzzy digit class rather than relying
+    on this to separate them.
+    """
     if not (4 <= comp.height <= MAX_GLYPH_HEIGHT) or comp.width > 4 * MAX_GLYPH_HEIGHT:
         return "", 0.0
     a = comp.patch

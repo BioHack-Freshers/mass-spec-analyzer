@@ -94,6 +94,24 @@ def stem_baseline(r: Raster, panel: Panel) -> int:
 
 
 def find_stems(r: Raster, panel: Panel) -> list[Stem]:
+    """Find the vertical bars standing on the baseline — the peaks themselves.
+
+    Walk up from the baseline row in every column and measure how far the ink
+    goes. A column with no ink on the baseline is not part of a peak, so it is
+    skipped; what remains are runs of neighbouring inked columns, one run per
+    drawn bar.
+
+    Three kinds of run are furniture rather than signal and are thrown out: a
+    run that reaches nearly the full height of the panel (an axis spine), a run
+    wider than fourteen pixels (a filled block, not a line), and one pressed
+    against the left or right edge, where a spine and a real peak cannot be
+    told apart.
+
+    The x of a peak is the ink-weighted centre of its run, not the middle
+    column, which places a two-pixel-wide bar to within half a pixel. At the
+    scale these figures are drawn, half a pixel is a few hundredths of a
+    mass unit, so it is worth having.
+    """
     lo, hi = panel.left, panel.right
     base_local = stem_baseline(r, panel)
     dark = r.dark[panel.top : panel.top + base_local + 1, lo : hi + 1]
@@ -444,6 +462,27 @@ def stems_and_labels_possible(panel: Panel) -> bool:
 def extract_peaks(
     r: Raster, panel: Panel, axis: XAxis, min_rel: float = 0.004
 ) -> tuple[list[Peak], XAxis, list[float]]:
+    """Turn one panel of a figure into a peak list.
+
+    The order matters. Find the bars first, then read any masses printed above
+    them, then hand both to `assign`, which works out which label belongs to
+    which bar and — this is the important part — refits the axis on those
+    labels. A printed mass is exact to four decimals, while a tick label is a
+    round number at the end of a long extrapolation, so once a few labels are
+    tied to their bars they make a far better ruler than the ticks did. Every
+    unlabelled peak in the panel gets sharper as a result.
+
+    Intensity is the bar's height as a fraction of the tallest bar, because
+    the y-axis of these figures is relative abundance and the tallest peak is
+    the 100% one by construction.
+
+    Peaks below `min_rel` of full height are dropped as noise unless they
+    carry a printed label, in which case the figure itself is saying the peak
+    is worth naming and we keep it.
+
+    Returns the peaks, the refitted axis, and the label residuals, which the
+    caller uses to judge how well the calibration actually fits.
+    """
     stems = find_stems(r, panel)
     if not stems:
         return [], axis, []

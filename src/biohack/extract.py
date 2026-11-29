@@ -106,7 +106,7 @@ def extract_image(
     `printed_only` writes nothing into the MGF that the picture did not
     state. The brief asks for printed fields only, so this is the literal
     reading of it; the default also fills in the handful of fields that
-    follow from what was printed (see ACCURACY.md section 2b), and records
+    follow from what was printed (see docs/ACCURACY.md section 2b), and records
     which those were.
     """
 

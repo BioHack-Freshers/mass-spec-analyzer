@@ -2,6 +2,41 @@
 
 **Discovering new antibiotics from nature.** Imperial BioHack × Anthropic, Novogaia track.
 
+---
+
+## Judges, start here
+
+One program, `biohack`, reads the spectrum pictures, names the molecules and picks the binders.
+It runs offline: no network, no API, no model is ever shown an image.
+
+```bash
+uv sync
+uv run pytest tests -q                 # 33 passed, ~3 min — proves the reader works
+uv run python -m biohack check         # validates our answer files against the brief's formats
+uv run python -m biohack debug submission_files/example_submission_files/example_spectra/0001.png
+```
+
+That second command is the one worth your time: it writes an annotated copy of the figure
+showing every peak found and the axis fitted, so you can see which pixels became which number.
+Full reproduction commands are [at the bottom of this file](#how-to-reproduce-our-submission).
+
+| Where to look | What is in it |
+| --- | --- |
+| [`docs/REPORT.md`](docs/REPORT.md) | the full write-up: results, the bugs we found, what we got wrong, limitations |
+| [`docs/ALGORITHM.md`](docs/ALGORITHM.md) | how it works, in plain language |
+| [`docs/ACCURACY.md`](docs/ACCURACY.md) | every number we quote, and the command that regenerates it |
+| [`docs/HOW_TO_TEST.md`](docs/HOW_TO_TEST.md) | step-by-step checks, including a Colab route with nothing to install |
+| [`src/biohack/`](src/biohack/) | the pipeline. `peaks.py` and `glyphs.py` are the heart of it |
+| [`heldout/`](heldout/) | an independent test set we rendered ourselves, with invented spectra |
+| [`submission_files/`](submission_files/) | the answers |
+
+**Two things we want to say up front rather than have you find them.** The docking screen is
+incomplete — 187 of 1,607 molecules were never scored, and the bind log prints that hole every
+run. And we built a protein-family prior, measured it, and deliberately left it out of the
+submission; `docs/REPORT.md` section 2d says exactly what it was and why it is not here.
+
+---
+
 This repository is your starting point and your submission. Build in it and hand it back.
 
 ## The challenge
@@ -117,7 +152,9 @@ python run.py all                                 # every command, same argument
 
 `run.py` is the same entry point with `src/` put on the path, so nothing has to be installed as a
 package. `requirements-reader.txt` is a smaller subset that runs the image reader, the debug
-overlay and the tests without the chemistry stack.
+overlay and the tests without the chemistry stack — on that install `pytest tests -q` reports
+**19 passed, 2 skipped**, the two skips being the identification and binder tests, which need
+RDKit. With the full environment it is **33 passed**.
 
 **Use Python 3.11 or 3.12** (`uv.lock` pins 3.12). AutoDock Vina publishes wheels only up to
 CPython 3.12, so on 3.13 `pip install vina` tries to build from source and will fail without Boost
@@ -132,8 +169,16 @@ uv run python -m biohack extract  data/spectra_images -o submission_files/spectr
 uv run python -m biohack identify                     # -> submission_files/structures.csv
 uv run python -m biohack bind                         # -> submission_files/targets.csv, poses/
 uv run python -m biohack audit                        # -> results/audit.csv
+uv run python -m biohack check                        # validate the three answer files
 uv run python -m biohack debug    data/spectra_images/0101.png   # see what the reader saw
 ```
+
+`check` is the last thing we run before handing in, and it needs no challenge data. It verifies
+the three answer files against the formats in the brief: the columns are exactly as specified,
+every spectrum ID in `structures.csv` and `targets.csv` exists in `spectra.mgf`, no target carries
+more than three guesses, no two ranks name the same spectrum, no molecule leads two proteins, and
+each pose really is the molecule `structures.csv` names for that spectrum. None of those mistakes
+crashes a run — they just quietly cost marks — which is why they get their own command.
 
 `audit` is the one to run if you want to know how much to believe a given answer. It writes one
 row per spectrum marking the call **library-supported**, **ambiguous** or **unresolved**, with the

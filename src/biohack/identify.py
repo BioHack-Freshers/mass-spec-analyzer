@@ -298,6 +298,41 @@ def call_spectrum(
     top_hits: int = 40,
     guess: bool = True,
 ) -> Call:
+    """Name the molecule behind one spectrum, and say how much that name rests on.
+
+    Three routes are tried in order of how much evidence they carry, and the
+    `source` on the returned Call records which one answered. That field is
+    the honest part of this function: `structures.csv` is only three columns
+    and cannot hold a caveat, so the caveat lives here and in
+    `results/audit.csv`.
+
+    1. **The reference library.** A match against 156,514 reference spectra.
+       If the figure also printed a molecular formula or a precursor mass and
+       the winning entry agrees with it, that is recorded (`library+formula`,
+       `library+precursor`) because agreement between two independent things
+       read off the same page is much stronger than a cosine alone.
+
+    2. **The candidate structures.** When the library cannot explain the
+       spectrum, we stop looking it up and start predicting: break each
+       candidate along its breakable bonds, allow the hydrogen transfers real
+       fragmentation makes, and keep the structure accounting for most of the
+       measured intensity. A printed precursor narrows 1,500 candidates to a
+       handful first; where none was printed the field stays wide open, and
+       those calls are marked `candidate-unconstrained` and are the weakest
+       results in the submission.
+
+    3. **A guess**, if `guess` is set and nothing above cleared its bar. The
+       brief says plainly that a wrong guess costs nothing and to leave a row
+       blank only when you genuinely have nothing, so the best available hit
+       goes in — tagged `library-guess` or `candidate-guess` so that it is
+       never mistaken for an identification. Nothing downstream docks a
+       guess.
+
+    A field read off a picture may *rank* answers but never *exclude* one: a
+    misread polarity or a lost character in a formula should cost a little
+    ranking and not the whole answer. `tests/test_identify.py` holds this
+    function to exactly that rule.
+    """
     call = Call(
         spectrum_id=spectrum.title,
         n_peaks=len(spectrum.mz),

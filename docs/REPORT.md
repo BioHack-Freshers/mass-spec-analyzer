@@ -135,8 +135,8 @@ ink threshold. The angle search then had nothing to lock onto. It now shrinks by
 
 Together these three recovered **25 of the 35 spectra that previously came out empty**, including
 one figure that holds five stacked panels and was being discarded whole. Peak recall against the
-worked example was unchanged at 97.7%, which is the evidence that they are general fixes and not
-tuning.
+worked example was unchanged, which is the evidence that they are general fixes and not tuning: a
+fix that recovers 25 spectra by loosening something would have shown up there as a loss.
 
 **Metal ions silently disabling three of the five proteins.** Targets 2, 4 and 5 have magnesium or
 nickel in the binding site. We add those back into the prepared receptor, but PDBQT is a
@@ -176,8 +176,9 @@ structure alongside the one `structures.csv` names, and attributing a win to the
 way. So a pose file could hold a molecule we were not submitting for that spectrum: two of the five
 did, and the written split was five library answers rather than three and two. Alternatives are no
 longer docked at all unless `--dock-alternatives` is passed, so every docked molecule is the one we
-submit, and the submission check now compares each pose against its structure atom by atom and
-fails if they disagree.
+submit, and `python -m biohack check` now compares each pose against the structure
+`structures.csv` names for that spectrum and fails if they disagree. That check ships here and
+needs no challenge data: `python -m biohack check` on a clean clone reports `all 29 checks passed`.
 
 **Nothing stopped one molecule leading several proteins.** Each target was handed its own
 best-scoring molecule independently. Docking rewards sheer size, so a large flexible molecule
@@ -276,10 +277,10 @@ now a regression test.
 - **The 16 unconstrained candidate calls are the weakest results.** They are structures chosen from
   1,500 with no mass constraint to narrow the field; they are held to a higher bar than the rest
   for exactly that reason, but they are the most likely to be wrong.
-- **319 rows are a free guess with no evidence behind them.** The brief says a wrong guess costs
+- **307 rows are a free guess with no evidence behind them.** The brief says a wrong guess costs
   nothing and to leave a row blank only when we genuinely have nothing, so they are filled, and
   every one of them is marked as a guess in `outputs/identification.json` and in `results/audit.csv`.
-- **176 of 1,852 molecules were never docked into any pocket**, so for each protein the right answer
+- **187 of the 1,607 docked molecules were never screened into any pocket**, so for each protein the right answer
   may never have been considered. Section 4 of ACCURACY.md gives the number and what follows from
   it.
 - **Three of the seven worked-example identifications are a same-formula isomer of the truth.**
@@ -300,7 +301,7 @@ now a regression test.
    printed on some figures and we read it but do not use it; a consistent elution order across the
    pile would distinguish 2- from 4-hydroxybenzoic acid in a way fragmentation cannot.
 3. **Score candidates with a trained fragmentation model** instead of combinatorial bond breaking,
-   which would sharpen the 121 candidate calls considerably.
+   which would sharpen the 245 evidence-backed candidate calls considerably.
 4. **Rescore the docking** with a consensus of two scoring functions and a short minimisation,
    rather than Vina alone.
 5. **Report confidence per answer**, so a reader can see which calls to trust.

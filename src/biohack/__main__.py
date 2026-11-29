@@ -5,6 +5,7 @@
     python -m biohack refine
     python -m biohack bind
     python -m biohack audit
+    python -m biohack check
     python -m biohack debug      data/spectra_images/0101.png
     python -m biohack all
 """
@@ -41,6 +42,10 @@ def main(argv: list[str] | None = None) -> int:
         return run(rest)
     if stage == "report":
         from .cli_report import main as run
+
+        return run(rest)
+    if stage == "check":
+        from .cli_check import main as run
 
         return run(rest)
     if stage == "debug":

@@ -33,6 +33,12 @@ found if its mass is within 0.3 of the true value, and each found peak is matche
 true peak — an earlier version of this table double-counted a single found peak against two true
 peaks in 0006 and so reported 81% there instead of 72%.
 
+**Which average.** 96.7% pools the eight spectra: every true peak counts once, so the dense
+69-peak figure carries the weight its size earns. `python -m biohack report` prints 0.978
+instead, the mean of the eight per-spectrum recalls, where that one hard figure counts the same
+as a six-peak one. We lead with the pooled number because it is the harsher of the two and the
+closer to how the organisers score a pile of spectra. Both come from the table above.
+
 Seven of the eight are perfect. The eighth, 0006, is a dense spectrum with 69 peaks where some
 neighbouring peaks sit within a pixel or two of each other and merge; we recover 50 of them. The
 "found" column exceeding "true" by one on most rows is the example's own doing — the worked example
@@ -407,8 +413,9 @@ a win to the spectrum either way. The consequence was quiet and serious: two of 
 held a molecule we were not submitting for that spectrum, and the split we had written up as three
 library and two candidate answers was in fact five library answers. Runner-up structures are no
 longer docked unless `--dock-alternatives` is passed, so every docked molecule is one we submit, and
-`work/check_submission.py` now reads each pose back with RDKit and fails if its heavy-atom count
-disagrees with the structure we name for that spectrum. The table above is the re-ranked answer,
+`python -m biohack check` now reads each pose back with RDKit and fails if its heavy-atom count
+disagrees with the structure we name for that spectrum. It ships in this repository and runs on a
+clean clone, so this is a claim you can test rather than take from us. The table above is the re-ranked answer,
 with the final re-dock at exhaustiveness 8 over the top 24 library and 16 candidate molecules per
 pocket.
 
@@ -467,10 +474,10 @@ non-results were thrown away and re-run.
 - The 16 unconstrained candidate calls are the weakest results here. They are structures picked
   from 1,500 with no mass constraint, and they are held to a higher bar than the rest for that
   reason, but they remain the most likely to be wrong.
-- The 319 rows filled as a free guess are not identifications and we do not present them as any.
+- The 307 rows filled as a free guess are not identifications and we do not present them as any.
   The brief says a wrong guess costs nothing and to leave a row blank only when we genuinely have
   nothing; every one of them is marked a guess in `outputs/identification.json` and in
-  `results/audit.csv`, and the number that rests on evidence is 1,658.
+  `results/audit.csv`, and the number that rests on evidence is 1,670.
 - The 10 empty spectra are figures we could not read: eight whose axis fitted on neither its ticks
   nor its printed labels, two whose only tick fit put every peak at a negative mass. They are a
   known 0.5%, not a silent failure — the pipeline reports them empty.

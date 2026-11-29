@@ -6,9 +6,15 @@ against and so is easy to get quietly wrong.
 
 from __future__ import annotations
 
-from biohack.cli_bind import Molecule, _choose_leaders, _z
-
 import numpy as np
+import pytest
+
+# As in test_identify.py: the binder stage imports RDKit, which the
+# reader-only install deliberately omits. Skip there instead of breaking
+# collection for the tests that do run without it.
+pytest.importorskip("rdkit", reason="chemistry stack not installed (see requirements.txt)")
+
+from biohack.cli_bind import Molecule, _choose_leaders, _z  # noqa: E402
 
 
 def _mol(source: str, spectrum_id: str) -> Molecule:

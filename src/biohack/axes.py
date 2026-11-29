@@ -110,6 +110,27 @@ def _consensus_fit(points: list[tuple[int, float]], tol_frac: float = 0.01):
 
 
 def calibrate_x(r: Raster, L: Layout) -> XAxis | None:
+    """Work out the straight line that turns a pixel column into an m/z.
+
+    Two steps, and the second is the one that saves us.
+
+    First, each tick label is snapped to its nearest tick mark. The centre of
+    a piece of text is a soft thing — "1000" is wider than "100" and drifts
+    from the tick it belongs to — whereas a tick mark is a hard line drawn at
+    the exact position. Snapping only happens when a tick is close enough to
+    be plausibly the right one.
+
+    Second, the fit is a consensus rather than a least-squares line through
+    everything. Tick values go up in equal steps, so the correct labels all
+    agree on one line and a misread never does: read "800" where the figure
+    says "300" and that point simply will not join the others. `_consensus_fit`
+    keeps the largest mutually agreeing set and discards the rest, so a single
+    bad glyph cannot bend the whole scale — which, before we did this, is
+    exactly how a spectrum ended up with every peak at the wrong mass.
+
+    Returns None when fewer than two labels could be read, because one point
+    does not define a line and a guessed axis is worse than no axis.
+    """
     labels = _read_tick_labels(r, L)
     if len(labels) < 2:
         return None

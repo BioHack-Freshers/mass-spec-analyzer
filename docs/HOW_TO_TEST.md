@@ -31,13 +31,13 @@ again after this, and nothing touches the internet during a run.
 
 ---
 
-## Test 1 — the ten automated tests (about 90 seconds)
+## Test 1 — the automated tests (about three minutes)
 
 ```
 uv run pytest tests -q
 ```
 
-You should see `35 passed`. These check the reader against the six example
+You should see `33 passed`. These check the reader against the six example
 figures whose true peak lists are known, plus the header parsing and the
 character recogniser. If a change ever breaks the reader, this catches it.
 
@@ -61,8 +61,18 @@ Try it on any of the six: `0001.png` through `0006.png`.
 uv run python -m biohack report
 ```
 
-Prints the run summary and the worked-example peak recall (97.6%). Every number
-in ACCURACY.md comes from this command, so a judge can re-derive them.
+This works on a clean checkout, with no challenge data: the worked example ships
+with its own true peak lists, so the headline accuracy can always be re-derived.
+
+It prints `worked-example mean peak recall: 0.978`. That is the **mean of the
+eight per-spectrum recalls**. ACCURACY.md leads instead with **96.7%**, which is
+the same eight spectra pooled — every true peak counted once, so the one dense
+69-peak figure pulls it down. Two honest ways of averaging the same table, and
+the table itself is in ACCURACY.md section 1 if you want to check either.
+
+The run summary (how many spectra got a structure, and from where) needs
+`outputs/identification.json`, which only a full `identify` run produces. Without
+it the command says so and prints the worked-example number alone.
 
 ## Test 4 — the whole pipeline on the real data
 

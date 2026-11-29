@@ -352,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         affs = np.array([s[1] for s in scored])
         les = np.array([s[2] for s in scored])
         blend = _z(affs) + _z(les)
-        # Nothing but the docking goes into this ranking: see REPORT.md
+        # Nothing but the docking goes into this ranking: see docs/REPORT.md
         # section 2d on the family-chemotype prior we built, measured and
         # deliberately kept out of the submitted code.
         order = np.argsort(blend)

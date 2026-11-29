@@ -206,6 +206,29 @@ def search(
     precursor_printed: bool = True,
     precise: bool = False,
 ) -> list[Hit]:
+    """Find the library entries that best explain this spectrum.
+
+    Scoring 156,514 reference spectra one at a time would be far too slow, so
+    the library is held as one long array of peaks sorted by m/z. Each query
+    peak becomes two `searchsorted` calls to find the slice of library peaks
+    within tolerance, and one scatter-add to credit the entries they belong
+    to. That gives every entry a shared-peak score in about twenty
+    milliseconds, and the shortlist comes off the top of it.
+
+    The shortlist is then rescored properly with a greedy one-to-one cosine,
+    where each query peak may be spent on at most one library peak. Without
+    that constraint a dense reference spectrum scores well against anything
+    simply by having a peak near everything.
+
+    Candidates reach the shortlist through up to three doors, because the
+    shared-peak score alone misses entries it should not. A printed molecular
+    formula pulls in entries of that composition, and a printed precursor
+    pulls in entries at that mass — on the spectra that print a precursor the
+    library holds an entry at that mass 90 times out of 107, while the
+    shared-peak shortlist contains a consistent one only 68 times. Entries let
+    in this way still have to earn their rank on the fragmentation: these
+    channels add candidates, they never promote them.
+    """
     s = spectrum.normalised()
     if len(s.mz) == 0:
         return []
